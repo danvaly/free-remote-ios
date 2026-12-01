@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import os
 import Security
 
 nonisolated enum TLSError: Error, LocalizedError {
@@ -16,11 +17,29 @@ nonisolated enum TLSError: Error, LocalizedError {
     }
 }
 
+/// Holds the TV's certificate, captured on the TLS queue and read from async code.
+nonisolated final class PeerCertificateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: SecCertificate?
+
+    var certificate: SecCertificate? {
+        lock.lock(); defer { lock.unlock() }
+        return stored
+    }
+
+    /// Keeps the first certificate, which is the TV's own (leaf) certificate.
+    func store(_ certificate: SecCertificate) {
+        lock.lock(); defer { lock.unlock() }
+        if stored == nil { stored = certificate }
+    }
+}
+
 /// A TLS connection to the TV that exchanges varint-length-prefixed protobuf messages.
 /// All mutable state lives on `queue`.
 nonisolated final class TLSConnection: @unchecked Sendable {
     private let connection: NWConnection
-    private let queue = DispatchQueue(label: "FreeRemote.TLSConnection")
+    private let queue: DispatchQueue
+    private let peerBox: PeerCertificateBox
 
     private var buffer = Data()
     private var pending: [Data] = []
@@ -29,16 +48,13 @@ nonisolated final class TLSConnection: @unchecked Sendable {
     private var closed = false
     private var startContinuation: CheckedContinuation<Void, Error>?
 
-    private let certificateLock = NSLock()
-    private var _peerCertificate: SecCertificate?
-
     /// The certificate the TV presented during the handshake.
-    var peerCertificate: SecCertificate? {
-        certificateLock.lock(); defer { certificateLock.unlock() }
-        return _peerCertificate
-    }
+    var peerCertificate: SecCertificate? { peerBox.certificate }
 
     init(host: String, port: UInt16, identity: SecIdentity) {
+        let queue = DispatchQueue(label: "FreeRemote.TLSConnection")
+        let peerBox = PeerCertificateBox()
+
         let tls = NWProtocolTLS.Options()
         let options = tls.securityProtocolOptions
         if let secIdentity = sec_identity_create(identity) {
@@ -46,31 +62,30 @@ nonisolated final class TLSConnection: @unchecked Sendable {
         }
         sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
 
+        // TVs present self-signed certificates, so trust is established by pairing, not by the chain.
+        // This must be installed before the NWConnection is created: Network.framework snapshots the
+        // TLS options at that point, and a later change is ignored (the handshake then fails with
+        // CERTIFICATE_VERIFY_FAILED).
+        sec_protocol_options_set_verify_block(options, { metadata, _, complete in
+            sec_protocol_metadata_access_peer_certificate_chain(metadata) { certificate in
+                peerBox.store(sec_certificate_copy_ref(certificate).takeRetainedValue())
+            }
+            complete(true)
+        }, queue)
+
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.connectionTimeout = 5
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = 10
 
-        let parameters = NWParameters(tls: tls, tcp: tcp)
+        self.queue = queue
+        self.peerBox = peerBox
         connection = NWConnection(
             host: NWEndpoint.Host(host),
             port: NWEndpoint.Port(rawValue: port) ?? 6466,
-            using: parameters
+            using: NWParameters(tls: tls, tcp: tcp)
         )
-
-        // TVs present self-signed certificates, so trust is established by pairing, not by the chain.
-        sec_protocol_options_set_verify_block(options, { [weak self] metadata, _, complete in
-            sec_protocol_metadata_access_peer_certificate_chain(metadata) { certificate in
-                guard let self else { return }
-                self.certificateLock.lock()
-                if self._peerCertificate == nil {
-                    self._peerCertificate = sec_certificate_copy_ref(certificate).takeRetainedValue()
-                }
-                self.certificateLock.unlock()
-            }
-            complete(true)
-        }, queue)
     }
 
     /// Opens the connection and waits for the TLS handshake to finish.
@@ -80,6 +95,7 @@ nonisolated final class TLSConnection: @unchecked Sendable {
             startContinuation = continuation
             connection.stateUpdateHandler = { [weak self] state in
                 guard let self else { return }
+                Log.pairing.debug("Connection state: \(String(describing: state))")
                 switch state {
                 case .ready:
                     self.resumeStart(with: nil)

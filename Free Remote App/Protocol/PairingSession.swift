@@ -1,14 +1,19 @@
 import CryptoKit
 import Foundation
+import os
 @preconcurrency import Security
 
 nonisolated enum PairingError: Error, LocalizedError {
     case rejected
     case invalidCode
     case missingCertificate
+    case cannotConnect(String)
+    case noReply
 
     var errorDescription: String? {
         switch self {
+        case .cannotConnect(let detail): "Couldn't reach the TV for pairing. Make sure it's on and on the same Wi-Fi, and that Local Network access is allowed for Free Remote in Settings. (\(detail))"
+        case .noReply: "The TV didn't answer. Wake it up and try again."
         case .rejected: "The TV rejected the pairing request."
         case .invalidCode: "That code doesn't match. Check the code on your TV and try again."
         case .missingCertificate: "Couldn't read the TV's security certificate."
@@ -24,14 +29,22 @@ nonisolated final class PairingSession: Sendable {
     private let connection: TLSConnection
     private let identity: SecIdentity
 
-    init(host: String) throws {
-        identity = try ClientIdentity.loadOrCreate()
-        connection = TLSConnection(host: host, port: Self.port, identity: identity)
+    /// `port` and `identityLabel` only differ from the defaults in tests against a fake TV.
+    init(host: String, port: UInt16 = PairingSession.port, identityLabel: String = ClientIdentity.defaultLabel) throws {
+        identity = try ClientIdentity.loadOrCreate(label: identityLabel)
+        connection = TLSConnection(host: host, port: port, identity: identity)
     }
 
     /// Connects and negotiates until the TV displays the pairing code.
     func begin() async throws {
-        try await connection.start()
+        Log.pairing.info("Connecting to TV for pairing")
+        do {
+            try await connection.start()
+        } catch {
+            Log.pairing.error("TLS connection failed: \(error.localizedDescription)")
+            throw PairingError.cannotConnect(error.localizedDescription)
+        }
+        Log.pairing.info("TLS connected; sending pairing request")
 
         send { writer in
             writer.message(10) {
@@ -62,6 +75,7 @@ nonisolated final class PairingSession: Sendable {
             }
         }
         try await expect(field: 31)
+        Log.pairing.info("TV is showing the pairing code")
     }
 
     /// Verifies the code the user read from the TV and completes pairing.
@@ -89,6 +103,7 @@ nonisolated final class PairingSession: Sendable {
 
         send { $0.message(40) { $0.bytes(1, secret) } }
         try await expect(field: 41)
+        Log.pairing.info("Pairing succeeded")
     }
 
     func cancel() {
@@ -107,10 +122,22 @@ nonisolated final class PairingSession: Sendable {
 
     /// Waits for a message containing `field`, failing if the TV reports an error status.
     private func expect(field: Int) async throws {
-        let message = try await connection.nextMessage(timeout: 15)
+        let message: Data
+        do {
+            message = try await connection.nextMessage(timeout: 15)
+        } catch {
+            Log.pairing.error("No reply while waiting for field \(field): \(error.localizedDescription)")
+            throw PairingError.noReply
+        }
         let fields = ProtoReader.parse(message)
-        if let status = fields.first(2)?.varint, status != 200 { throw PairingError.rejected }
-        guard fields.first(field) != nil else { throw PairingError.rejected }
+        if let status = fields.first(2)?.varint, status != 200 {
+            Log.pairing.error("TV answered with status \(status) while waiting for field \(field)")
+            throw PairingError.rejected
+        }
+        guard fields.first(field) != nil else {
+            Log.pairing.error("Unexpected reply while waiting for field \(field): \(fields.map(\.number))")
+            throw PairingError.rejected
+        }
     }
 
     private static func hexBytes(_ string: String) -> [UInt8]? {

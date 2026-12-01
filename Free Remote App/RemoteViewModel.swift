@@ -6,11 +6,18 @@ final class RemoteViewModel {
     private enum Command {
         case key(Int)
         case launch(StreamingApp)
+        case channel(String)
     }
 
     private(set) var state: ConnectionState = .disconnected
     private(set) var selectedDevice: TVDevice?
     private(set) var pairedDevices: [TVDevice] = []
+    /// Channels saved for the selected TV.
+    private(set) var channels: [TVChannel] = []
+    /// The TV's current volume, once it has reported it.
+    private(set) var volume: VolumeState?
+    /// Which apps appear in the shortcut row, and in what order.
+    let apps = AppLibrary()
     /// Set when the user picked a TV that still needs pairing; drives the pairing sheet.
     var pairingDevice: TVDevice?
 
@@ -44,6 +51,7 @@ final class RemoteViewModel {
               let id = store.lastDeviceID,
               let device = pairedDevices.first(where: { $0.id == id }) else { return }
         selectedDevice = device
+        reloadChannels()
         connect()
     }
 
@@ -69,6 +77,7 @@ final class RemoteViewModel {
         if pairedDevices.contains(where: { $0.id == device.id }) {
             selectedDevice = device
             store.lastDeviceID = device.id
+            reloadChannels()
             connect(force: true)
         } else {
             pairingDevice = device
@@ -93,6 +102,8 @@ final class RemoteViewModel {
         pairedDevices = store.pairedDevices
         if selectedDevice?.id == device.id {
             selectedDevice = nil
+            channels = []
+            volume = nil
             connectTask?.cancel()
             Task { await transport.disconnect() }
             state = .disconnected
@@ -115,6 +126,40 @@ final class RemoteViewModel {
 
     func launch(_ app: StreamingApp) {
         commands.yield(.launch(app))
+    }
+
+    // MARK: - Channels
+
+    /// Switches the TV to a saved channel by typing its number, then confirming.
+    func switchTo(_ channel: TVChannel) {
+        commands.yield(.channel(channel.number))
+    }
+
+    /// Adds a new channel, or replaces the one with the same id.
+    func saveChannel(_ channel: TVChannel) {
+        guard let deviceID = selectedDevice?.id else { return }
+        if let index = channels.firstIndex(where: { $0.id == channel.id }) {
+            channels[index] = channel
+        } else {
+            channels.append(channel)
+        }
+        store.saveChannels(channels, for: deviceID)
+    }
+
+    func deleteChannel(_ channel: TVChannel) {
+        guard let deviceID = selectedDevice?.id else { return }
+        channels.removeAll { $0.id == channel.id }
+        store.saveChannels(channels, for: deviceID)
+    }
+
+    func moveChannels(from source: IndexSet, to destination: Int) {
+        guard let deviceID = selectedDevice?.id else { return }
+        channels.move(fromOffsets: source, toOffset: destination)
+        store.saveChannels(channels, for: deviceID)
+    }
+
+    private func reloadChannels() {
+        channels = selectedDevice.map { store.channels(for: $0.id) } ?? []
     }
 
     // MARK: - Connection
@@ -153,6 +198,7 @@ final class RemoteViewModel {
                 self?.state = .connected
             } catch {
                 guard !Task.isCancelled else { return }
+                self?.volume = nil
                 self?.state = .failed("Can't reach \(target.name). Make sure it's on and on the same Wi-Fi.")
             }
         }
@@ -164,13 +210,20 @@ final class RemoteViewModel {
         let handler: @Sendable (ConnectionState) -> Void = { state in
             Task { @MainActor in box.value?.handleTransportState(state) }
         }
-        Task { await transport.setStateHandler(handler) }
+        let volumeHandler: @Sendable (VolumeState) -> Void = { volume in
+            Task { @MainActor in box.value?.volume = volume }
+        }
+        Task {
+            await transport.setStateHandler(handler)
+            await transport.setVolumeHandler(volumeHandler)
+        }
     }
 
     private func handleTransportState(_ newState: ConnectionState) {
         // Only react to drops of an established connection, not to our own connect attempts.
         if newState == .disconnected, state == .connected {
             state = .disconnected
+            volume = nil
             connect()
         }
     }
@@ -192,6 +245,14 @@ final class RemoteViewModel {
         switch command {
         case .key(let code): try await transport.sendKey(code: code)
         case .launch(let app): try await transport.launch(app)
+        case .channel(let number):
+            // Type the number like a physical remote, with a short gap so the TV doesn't drop keys.
+            for character in number {
+                guard let code = RemoteKey.keyCode(for: character) else { continue }
+                try await transport.sendKey(code: code)
+                try await Task.sleep(for: .milliseconds(120))
+            }
+            try await transport.sendKey(code: RemoteKey.enter.rawValue)
         }
     }
 }

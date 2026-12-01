@@ -55,7 +55,7 @@ nonisolated extension RemoteKey {
 }
 
 /// A streaming app that can be launched with a deep link.
-nonisolated struct StreamingApp: Identifiable, Sendable {
+nonisolated struct StreamingApp: Identifiable, Hashable, Codable, Sendable {
     let id: String
     let name: String
     let deepLink: String
@@ -81,6 +81,21 @@ nonisolated struct TVDevice: Identifiable, Hashable, Codable, Sendable {
     var host: String
 }
 
+/// A channel the user saved so they can jump to it with one tap.
+/// The number is typed on the TV as key presses, so it may contain digits, "." and "-" (e.g. "5.1").
+nonisolated struct TVChannel: Identifiable, Hashable, Codable, Sendable {
+    var id = UUID()
+    var name: String
+    var number: String
+
+    /// Name to show; falls back to the number if the user left the name empty.
+    var displayName: String { name.isEmpty ? "Channel \(number)" : name }
+
+    static func isValid(number: String) -> Bool {
+        !number.isEmpty && number.count <= 8 && number.allSatisfy { $0.isNumber || $0 == "." || $0 == "-" }
+    }
+}
+
 nonisolated enum ConnectionState: Equatable, Sendable {
     case disconnected
     case connecting
@@ -88,9 +103,21 @@ nonisolated enum ConnectionState: Equatable, Sendable {
     case failed(String)
 }
 
+/// The TV's current volume, as reported by the TV itself.
+nonisolated struct VolumeState: Equatable, Sendable {
+    let level: Int
+    let maximum: Int
+    let isMuted: Bool
+
+    /// 0...1 position of the current level between silent and the TV's maximum.
+    var fraction: Double { maximum > 0 ? min(1, max(0, Double(level) / Double(maximum))) : 0 }
+    var percent: Int { Int((fraction * 100).rounded()) }
+}
+
 /// Abstraction over the wire protocol so the UI doesn't depend on it.
 nonisolated protocol TVTransport: Sendable {
     func setStateHandler(_ handler: @escaping @Sendable (ConnectionState) -> Void) async
+    func setVolumeHandler(_ handler: @escaping @Sendable (VolumeState) -> Void) async
     func connect(to device: TVDevice) async throws
     func disconnect() async
     func sendKey(code: Int) async throws
@@ -131,5 +158,20 @@ final class DeviceStore {
     func remove(_ device: TVDevice) {
         pairedDevices = pairedDevices.filter { $0.id != device.id }
         if lastDeviceID == device.id { lastDeviceID = nil }
+        defaults.removeObject(forKey: channelsKey(for: device.id))
     }
+
+    // Channels differ from TV to TV, so each TV keeps its own list.
+
+    func channels(for deviceID: String) -> [TVChannel] {
+        guard let data = defaults.data(forKey: channelsKey(for: deviceID)),
+              let channels = try? JSONDecoder().decode([TVChannel].self, from: data) else { return [] }
+        return channels
+    }
+
+    func saveChannels(_ channels: [TVChannel], for deviceID: String) {
+        defaults.set(try? JSONEncoder().encode(channels), forKey: channelsKey(for: deviceID))
+    }
+
+    private func channelsKey(for deviceID: String) -> String { "channels.\(deviceID)" }
 }

@@ -22,10 +22,10 @@ struct KeyboardSheet: View {
                     .onChange(of: text) { old, new in sync(from: old, to: new) }
 
                 HStack(spacing: 12) {
-                    Button { model.press(.delete) } label: {
+                    Button { Haptics.tap(); model.press(.delete) } label: {
                         Label("Delete", systemImage: "delete.left").frame(maxWidth: .infinity)
                     }
-                    Button { model.press(.enter) } label: {
+                    Button { Haptics.tap(); model.press(.enter) } label: {
                         Label("Enter", systemImage: "return").frame(maxWidth: .infinity)
                     }
                 }

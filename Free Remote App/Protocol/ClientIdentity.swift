@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Security
 
 /// Minimal DER encoder used to build the self-signed client certificate.
@@ -28,36 +29,48 @@ nonisolated enum DER {
     }
 }
 
-nonisolated enum ClientIdentityError: Error {
+nonisolated enum ClientIdentityError: Error, LocalizedError {
     case keyGeneration(String)
     case certificate
     case keychain(OSStatus)
+
+    var errorDescription: String? {
+        switch self {
+        case .keyGeneration(let detail): "Couldn't create the app's security key (\(detail))."
+        case .certificate: "Couldn't create the app's security certificate."
+        case .keychain(let status): "Couldn't save the app's security certificate (keychain error \(status))."
+        }
+    }
 }
 
 /// Creates (once) and loads the self-signed identity the app uses as its TLS client certificate.
 /// The TV remembers this certificate after pairing, so it must persist in the keychain.
 nonisolated enum ClientIdentity {
-    private static let label = "FreeRemote.ClientIdentity"
-    private static let tag = Data("ro.lightpro.FreeRemote.client".utf8)
+    static let defaultLabel = "FreeRemote.ClientIdentity"
 
-    static func loadOrCreate() throws -> SecIdentity {
-        if let existing = findIdentity() { return existing }
-        try create()
-        guard let created = findIdentity() else { throw ClientIdentityError.certificate }
+    /// `label` only differs from the default in tests, which need a second identity for a fake TV.
+    static func loadOrCreate(label: String = defaultLabel) throws -> SecIdentity {
+        if let existing = findIdentity(label: label) { return existing }
+        try create(label: label)
+        guard let created = findIdentity(label: label) else {
+            Log.pairing.error("Identity was saved but could not be found again in the keychain")
+            throw ClientIdentityError.certificate
+        }
         return created
     }
 
     /// Removes the identity so the next launch creates a fresh one (all TVs must be re-paired).
-    static func reset() {
+    static func reset(label: String = defaultLabel) {
         for cls in [kSecClassIdentity, kSecClassCertificate, kSecClassKey] {
             SecItemDelete([kSecClass: cls, kSecAttrLabel: label] as CFDictionary)
         }
     }
 
-    private static func findIdentity() -> SecIdentity? {
+    private static func findIdentity(label: String) -> SecIdentity? {
         let query: [CFString: Any] = [
             kSecClass: kSecClassIdentity,
             kSecAttrLabel: label,
+            kSecMatchLimit: kSecMatchLimitOne,
             kSecReturnRef: true
         ]
         var item: CFTypeRef?
@@ -65,14 +78,15 @@ nonisolated enum ClientIdentity {
         return (item as! SecIdentity)
     }
 
-    private static func create() throws {
-        reset()
+    private static func create(label: String) throws {
+        reset(label: label)
+        Log.pairing.info("Creating client identity")
         let attributes: [CFString: Any] = [
             kSecAttrKeyType: kSecAttrKeyTypeRSA,
             kSecAttrKeySizeInBits: 2048,
             kSecPrivateKeyAttrs: [
                 kSecAttrIsPermanent: true,
-                kSecAttrApplicationTag: tag,
+                kSecAttrApplicationTag: Data("ro.lightpro.FreeRemote.\(label)".utf8),
                 kSecAttrLabel: label
             ] as [CFString: Any]
         ]

@@ -3,6 +3,8 @@ import SwiftUI
 struct SettingsView: View {
     let model: RemoteViewModel
     @State private var confirmingReset = false
+    @AppStorage(Haptics.enabledKey) private var hapticsEnabled = true
+    @AppStorage(Haptics.strengthKey) private var hapticStrength: HapticStrength = .medium
     @Environment(\.dismiss) private var dismiss
 
     private var version: String {
@@ -25,6 +27,24 @@ struct SettingsView: View {
                         .swipeActions {
                             Button("Forget", role: .destructive) { model.forget(device) }
                         }
+                    }
+                }
+
+                Section("Remote") {
+                    NavigationLink {
+                        AppsSettingsView(library: model.apps)
+                    } label: {
+                        Label("Apps", systemImage: "square.grid.2x2")
+                    }
+                }
+
+                Section("Feedback") {
+                    Toggle("Haptic feedback", isOn: $hapticsEnabled)
+                    if hapticsEnabled {
+                        Picker("Strength", selection: $hapticStrength) {
+                            ForEach(HapticStrength.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        .onChange(of: hapticStrength) { _, strength in Haptics.play(strength) }
                     }
                 }
 

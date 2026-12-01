@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 nonisolated enum TransportError: Error, LocalizedError {
     case notConnected
@@ -16,20 +17,34 @@ actor AndroidTVTransport: TVTransport {
 
     /// Feature flags sent in the handshake; the TV echoes the subset it supports.
     private let features = 622
+    private let port: UInt16
+    private let identityLabel: String
+
+    /// `port` and `identityLabel` only differ from the defaults in tests against a fake TV.
+    init(port: UInt16 = AndroidTVTransport.port, identityLabel: String = ClientIdentity.defaultLabel) {
+        self.port = port
+        self.identityLabel = identityLabel
+    }
 
     private var connection: TLSConnection?
     private var readTask: Task<Void, Never>?
     private var stateHandler: (@Sendable (ConnectionState) -> Void)?
+    private var volumeHandler: (@Sendable (VolumeState) -> Void)?
 
     func setStateHandler(_ handler: @escaping @Sendable (ConnectionState) -> Void) {
         stateHandler = handler
     }
 
+    func setVolumeHandler(_ handler: @escaping @Sendable (VolumeState) -> Void) {
+        volumeHandler = handler
+    }
+
     func connect(to device: TVDevice) async throws {
         teardown()
-        let identity = try ClientIdentity.loadOrCreate()
-        let connection = TLSConnection(host: device.host, port: Self.port, identity: identity)
+        let identity = try ClientIdentity.loadOrCreate(label: identityLabel)
+        let connection = TLSConnection(host: device.host, port: port, identity: identity)
         do {
+            Log.remote.info("Connecting to \(device.host):\(self.port)")
             try await connection.start()
             // Handshake: answer the TV's configure and set-active messages.
             var active = false
@@ -109,6 +124,18 @@ actor AndroidTVTransport: TVTransport {
             reply.message(2) { $0.varint(1, features) }
             connection.send(reply.data)
             return true
+        }
+
+        if let volume = fields.first(50)?.bytes { // remote_set_volume_level, sent whenever the volume changes
+            let values = ProtoReader.parse(volume)
+            let maximum = Int(values.first(6)?.varint ?? 0)
+            if maximum > 0 {
+                volumeHandler?(VolumeState(
+                    level: Int(values.first(7)?.varint ?? 0),
+                    maximum: maximum,
+                    isMuted: (values.first(8)?.varint ?? 0) != 0
+                ))
+            }
         }
 
         if let ping = fields.first(8)?.bytes { // remote_ping_request
