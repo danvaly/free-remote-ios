@@ -13,13 +13,13 @@
   "files": [
     {
       "kind": "folder",
-      "path": "MyApp",
+      "path": "Free Remote App",
       "target-membership": [
-        "MyApp",
+        "Free Remote App",
       ],
       "membership-exceptions": [
         {
-          "target": "MyApp",
+          "target": "Free Remote App",
           "exclusions": [
             "Info.plist",
           ],
@@ -35,7 +35,7 @@
   ],
   "targets": [
     {
-      "name": "MyApp",
+      "name": "Free Remote App",
       "id": "000000000000000100000000",
       "product": "Products/Free Remote.app",
       "product-type": "application",
@@ -52,7 +52,7 @@
         "ENABLE_PREVIEWS": "YES",
         "ENABLE_USER_SELECTED_FILES": "readonly",
         "GENERATE_INFOPLIST_FILE": "YES",
-        "INFOPLIST_FILE": "MyApp/Info.plist",
+        "INFOPLIST_FILE": "Free Remote App/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "Free Remote",
         "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption": "NO",
         "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.utilities",

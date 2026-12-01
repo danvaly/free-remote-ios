@@ -1,0 +1,13 @@
+{
+  "id" : "cfdea845-28cc-4003-b47a-41df66bf1170",
+  "targets" : [
+    {
+      "id" : "0adae406-7842-4e91-a796-2fb93db5d149",
+      "name" : "Free Remote App"
+    },
+    {
+      "id" : "33d4d9f1-3676-4c92-bb21-e19744c79eb5",
+      "name" : "MyApp"
+    }
+  ]
+}
