@@ -18,7 +18,7 @@ enum RemoteTab: String, CaseIterable, Identifiable {
 }
 
 struct ContentView: View {
-    @State private var model = RemoteViewModel()
+    @State private var model = RemoteViewModel.shared
     @State private var tab: RemoteTab = .remote
     @State private var showingSettings = false
     @State private var showingKeyboard = false
@@ -48,6 +48,7 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.background.ignoresSafeArea())
         .task { model.start() }
+        .onChange(of: model.watchSnapshot, initial: true) { _, snapshot in model.watch.publish(snapshot) }
         .onChange(of: scenePhase) { _, phase in model.scenePhaseChanged(phase) }
         .sheet(isPresented: $showingSettings) { SettingsView(model: model) }
         .sheet(isPresented: $showingKeyboard) { KeyboardSheet(model: model) }

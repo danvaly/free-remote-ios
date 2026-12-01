@@ -3,6 +3,10 @@ import SwiftUI
 @MainActor
 @Observable
 final class RemoteViewModel {
+    /// One shared instance, created when the app launches, so the Apple Watch can control the TV even
+    /// when iOS starts the app in the background without showing any screen.
+    static let shared = RemoteViewModel()
+
     private enum Command {
         case key(Int)
         case launch(StreamingApp)
@@ -22,6 +26,7 @@ final class RemoteViewModel {
     var pairingDevice: TVDevice?
 
     let discovery = DeviceDiscovery()
+    let watch = WatchBridge()
 
     private let store = DeviceStore()
     private let transport = AndroidTVTransport()
@@ -35,6 +40,8 @@ final class RemoteViewModel {
         pairedDevices = store.pairedDevices
 
         installStateHandler()
+        watch.onCommand = { [weak self] command in self?.handleWatch(command) }
+        watch.start()
         // A single consumer keeps key presses strictly ordered.
         Task { [weak self] in
             for await command in stream {
@@ -53,6 +60,43 @@ final class RemoteViewModel {
         selectedDevice = device
         reloadChannels()
         connect()
+    }
+
+    // MARK: - Apple Watch
+
+    /// Everything the watch shows. Changes to it should be sent to the watch via `watch.publish`.
+    var watchSnapshot: WatchSnapshot {
+        let status: WatchSnapshot.Status = switch state {
+        case .connected: .connected
+        case .connecting: .connecting
+        case .failed: .failed
+        case .disconnected: .disconnected
+        }
+        return WatchSnapshot(
+            tvName: selectedDevice?.name,
+            status: status,
+            volumePercent: volume?.percent,
+            isMuted: volume?.isMuted ?? false,
+            channels: channels.map { .init(id: $0.id.uuidString, name: $0.displayName, number: $0.number) },
+            apps: apps.visibleApps.map { .init(id: $0.id, name: $0.name, symbol: $0.symbol) }
+        )
+    }
+
+    private func handleWatch(_ command: WatchCommand) {
+        // The watch can wake the app without any screen, so make sure the TV connection exists.
+        start()
+        if state != .connected, state != .connecting, selectedDevice != nil { connect() }
+
+        switch command {
+        case .key(let key):
+            if let remoteKey = RemoteKey(rawValue: key.rawValue) { press(remoteKey) }
+        case .channel(let id):
+            if let channel = channels.first(where: { $0.id.uuidString == id }) { switchTo(channel) }
+        case .launch(let id):
+            if let app = apps.visibleApps.first(where: { $0.id == id }) { launch(app) }
+        case .refresh:
+            watch.publish(watchSnapshot)
+        }
     }
 
     func scenePhaseChanged(_ phase: ScenePhase) {
